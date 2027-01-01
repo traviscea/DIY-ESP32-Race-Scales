@@ -30,7 +30,8 @@ ScaleData incomingData;
 enum ScaleMode {
   MODE_CAR = 0,
   MODE_TRIKE = 1,
-  MODE_TAIL = 2
+  MODE_TAIL = 2,
+  MODE_BIKE = 3
 };
 
 ScaleMode scaleMode = MODE_CAR;
@@ -176,6 +177,8 @@ void handleData(){
       total = FL_w + RR_w + RL_w;
       front = FL_w;   // nose
       rear  = RR_w + RL_w;          // main
+      left  = RL_w;   // left main only, nose is on the centerline
+      right = RR_w;   // right main only
 
       break;
 
@@ -183,6 +186,15 @@ void handleData(){
       total = FL_w + FR_w + RL_w;
       front = FL_w + FR_w;   // mains
       rear = RL_w;          // tailwheel
+      left  = FL_w;   // left main only, tailwheel is on the centerline
+      right = FR_w;   // right main only
+
+      break;
+
+    case MODE_BIKE:
+      total = FL_w + RL_w;
+      front = FL_w;         // front wheel
+      rear  = RL_w;         // rear wheel
 
       break;
     }
@@ -192,9 +204,14 @@ void handleData(){
   if(total > 0){
     frontpct=(front/total)*100;
     rearpct=(rear/total)*100;
-    leftpct=(left/total)*100;
-    rightpct=(right/total)*100;
     crosspct=(cross/total)*100;
+  }
+
+  // left/right split (same as % of total in car mode, % of mains for planes)
+  float sides = left + right;
+  if(sides > 0){
+    leftpct=(left/sides)*100;
+    rightpct=(right/sides)*100;
   }
 
   String json="{";
@@ -249,9 +266,23 @@ void handleTare(){
     prefs.putFloat("FL_offset", FL_offset);
   }
 
-  FR_offset = FR_raw;
-  RL_offset = RL_raw;
-  RR_offset = RR_raw;
+  // only zero pads that are online, so an offline pad keeps its saved zero
+  unsigned long now = millis();
+
+  if(FR_lastSeen != 0 && now - FR_lastSeen < 3000){
+    FR_offset = FR_raw;
+    prefs.putFloat("FR_offset", FR_offset);
+  }
+
+  if(RL_lastSeen != 0 && now - RL_lastSeen < 3000){
+    RL_offset = RL_raw;
+    prefs.putFloat("RL_offset", RL_offset);
+  }
+
+  if(RR_lastSeen != 0 && now - RR_lastSeen < 3000){
+    RR_offset = RR_raw;
+    prefs.putFloat("RR_offset", RR_offset);
+  }
 
   server.send(200,"text/plain","OK");
 }
@@ -704,6 +735,25 @@ void handleRoot(){
 
       </svg>
     </div>
+    <div id="bikeSvg" class="car" style="display:none;">
+      <svg width="120" height="220" viewBox="0 0 120 220">
+
+        <!-- front and rear tires -->
+        <rect x="52" y="5" width="16" height="60" rx="8" fill="#22c55e"/>
+        <rect x="50" y="150" width="20" height="65" rx="10" fill="#22c55e"/>
+
+        <!-- handlebars -->
+        <rect x="20" y="58" width="80" height="8" rx="4" fill="#16a34a"/>
+
+        <!-- body / tank -->
+        <rect x="44" y="55" width="32" height="115" rx="16"
+              fill="#16a34a" stroke="#111" stroke-width="2"/>
+
+        <!-- seat -->
+        <rect x="50" y="110" width="20" height="50" rx="9" fill="#2f2f2f"/>
+
+      </svg>
+    </div>
   </div>
 
   <div class="panel">
@@ -721,12 +771,12 @@ void handleRoot(){
         <td>-</td>
         <td id="crosspct"></td>
       </tr>
-      <tr>
+      <tr id="leftRow">
         <td>Left</td>
         <td class="val" id="left"></td>
         <td id="leftpct"></td>
       </tr>
-      <tr>
+      <tr id="rightRow">
         <td>Right</td>
         <td class="val" id="right"></td>
         <td id="rightpct"></td>
@@ -761,7 +811,7 @@ void handleRoot(){
 
   function toggleMode(){
     currentMode++;
-    if(currentMode > 2)
+    if(currentMode > 3)
         currentMode = 0;
     setModeUI(currentMode);
     fetch("/mode?mode=" + currentMode);
@@ -867,6 +917,13 @@ void handleRoot(){
       carSvg.style.display = "none";
       plane_trike_Svg.style.display = "none";
       plane_tail_Svg.style.display = "none";
+      bikeSvg.style.display = "none";
+
+      // defaults, each mode overrides what it needs
+      leftRow.style.display = "";
+      rightRow.style.display = "";
+      frontLabel.innerText = "Front";
+      rearLabel.innerText = "Rear";
 
       switch(mode){
 
@@ -918,6 +975,23 @@ void handleRoot(){
             modeBtn.innerText = "TAIL";
             frontLabel.innerText = "Main";
             rearLabel.innerText = "Tail";
+
+            break;
+
+          case 3: // BIKE
+
+            bikeSvg.style.display = "block";
+
+            flLabel.innerText = "FRONT(FL)";
+            rlLabel.innerText = "REAR(RL)";
+            frLabel.innerText = "";
+            rrLabel.innerText = "";
+            document.querySelector(".fr").style.display = "none";
+            document.querySelector(".rr").style.display = "none";
+            crossRow.style.display = "none";
+            leftRow.style.display = "none";
+            rightRow.style.display = "none";
+            modeBtn.innerText = "BIKE";
 
             break;
       }
@@ -1143,15 +1217,13 @@ void setup(){
   server.on("/tare",handleTare);
   server.on("/calibrate",handleCalibrate);
   server.on("/reset", [](){
-    prefs.begin("scales", false);
-    prefs.clear();
-    prefs.end();
+    prefs.clear();   // prefs stays open so later saves still work
     server.send(200, "text/plain", "RESET DONE");
   });
 
   server.on("/mode", [](){
     int mode = server.arg("mode").toInt();
-    if(mode >= MODE_CAR && mode <= MODE_TAIL){
+    if(mode >= MODE_CAR && mode <= MODE_BIKE){
         scaleMode = (ScaleMode)mode;
         prefs.putInt("scaleMode", mode);
     }
@@ -1187,6 +1259,9 @@ void setup(){
   }
 
   FL_offset = prefs.getFloat("FL_offset", 0);
+  FR_offset = prefs.getFloat("FR_offset", 0);
+  RL_offset = prefs.getFloat("RL_offset", 0);
+  RR_offset = prefs.getFloat("RR_offset", 0);
 
   server.begin();
 }
